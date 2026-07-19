@@ -3,32 +3,50 @@ import { formatCount } from "../format";
 
 interface Props {
   progress: ScanProgress;
+  paused: boolean;
+  onPause: () => void;
+  onResume: () => void;
   onCancel: () => void;
 }
 
-export function ProgressBar({ progress, onCancel }: Props) {
-  const { phase, done, total } = progress;
+export function ProgressBar({ progress, paused, onPause, onResume, onCancel }: Props) {
+  const { phase, windowIndex, totalWindows, windowDone, windowTotal, overallMessages } = progress;
   const searching = phase === "searching";
-  const pct = total > 0 ? Math.round((done / total) * 100) : 0;
+  const pct = windowTotal > 0 ? Math.round((windowDone / windowTotal) * 100) : 0;
 
   return (
     <div className="progress-wrap">
       <div className="progress-row">
         <span className="progress-label">
+          {paused ? "Paused — " : ""}
+          Window {Math.min(windowIndex + 1, totalWindows)} of {totalWindows}
           {searching
-            ? "Finding messages…"
-            : `Scanning ${formatCount(done)} / ${formatCount(total)} (${pct}%)`}
+            ? " · finding messages…"
+            : ` · ${formatCount(windowDone)} / ${formatCount(windowTotal)} (${pct}%)`}
+          {" · "}
+          {formatCount(overallMessages)} scanned so far
         </span>
-        <button className="ghost small" onClick={onCancel}>
-          Cancel
-        </button>
+        <span className="progress-actions">
+          {paused ? (
+            <button className="primary small" onClick={onResume}>
+              Resume
+            </button>
+          ) : (
+            <button className="ghost small" onClick={onPause}>
+              Pause
+            </button>
+          )}
+          <button className="ghost small" onClick={onCancel}>
+            Cancel
+          </button>
+        </span>
       </div>
-      {searching ? (
+      {searching && !paused ? (
         <div className="bar indeterminate">
           <div className="bar-indet-fill" />
         </div>
       ) : (
-        <progress className="bar" value={done} max={total || 1} />
+        <progress className="bar" value={windowDone} max={windowTotal || 1} />
       )}
     </div>
   );

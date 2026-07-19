@@ -1,84 +1,107 @@
-# Scan progress via Server-Sent Events (SSE)
+# Windowed scan with live progress (SSE)
 
-The inbox scan can take a while on large mailboxes. To show a **real percentage
-progress bar** (not just a spinner), the backend streams progress over SSE while
-it fetches message metadata, then sends the final result as a stream event.
+Scanning a large mailbox is slow because every message needs a
+`messages.get(format=metadata)` call to read its `sizeEstimate`. To make this
+fast, scoped, and interruptible, the scan is:
 
-The old `GET /api/scan` (single blocking response) is kept as a fallback; the
-streaming variant is `GET /api/scan/stream`.
+1. **Split into time windows** (newest → oldest), each independently processed
+   and checkpointed.
+2. **Fetched in parallel** (several metadata batches at once).
+3. **Streamed over SSE** so the UI shows a real progress bar and partial results.
+4. **Pausable / resumable / cancelable**, and **scopeable** to a shorter period.
 
-## Flow
+State lives in process memory (an in-memory job store), so stop/resume works
+within a running backend. Surviving a backend restart would need persistence
+(e.g. SQLite) — a deliberate follow-up, not implemented here.
+
+## Job lifecycle
 
 ```
-Client opens EventSource -> GET /api/scan/stream
-  server: event: phase     data: {"phase":"searching"}         # total unknown yet
-  server: event: phase     data: {"phase":"fetching","total":N}# denominator known
-  server: event: progress  data: {"done":50,"total":N}
-  server: event: progress  data: {"done":100,"total":N}
-  ...
-  server: event: result    data: {<full ScanResult JSON>}
-  server: (stream ends; client MUST call es.close())
+POST /api/scan/start {months, depth_months}  -> {job_id, windows[], total_windows}
+GET  /api/scan/stream?job_id=...             -> SSE: window/progress/partial/result
+POST /api/scan/pause?job_id=...              -> stops at the next safe point
+GET  /api/scan/stream?job_id=... (again)     -> resumes from the current window
+POST /api/scan/cancel?job_id=...             -> abandons the job
+GET  /api/scan/snapshot?job_id=...           -> current partial/final results anytime
 ```
 
-## Event protocol
+`months` = "older than N months" (newest boundary). `depth_months` = how far
+back to scan from there. Windows are `scan_window_months` wide (default 1).
 
-| `event:` | `data:` payload | Meaning | UI effect |
-|---|---|---|---|
-| `phase` | `{"phase":"searching"}` | Collecting message IDs | Indeterminate "Finding messages…" |
-| `phase` | `{"phase":"fetching","total":N}` | Total known, metadata starting | Switch to determinate `0 / N` |
-| `progress` | `{"done":X,"total":N}` | A metadata batch finished | Update bar to `X/N` (%) |
-| `result` | `{...ScanResult}` | Done | Render results, close EventSource |
-| `error` | `{"detail":"..."}` | App-level failure mid-scan | Show error banner, close |
+## Event protocol (SSE)
 
-Each frame is written as `event: <name>\ndata: <json>\n\n`.
+| `event:` | `data:` | Meaning |
+|---|---|---|
+| `window` | `{index,total_windows,after,before,phase,[window_total]}` | Starting a window (phase `searching` then `fetching`) |
+| `progress` | `{window_index,total_windows,window_done,window_total,overall_messages}` | A metadata batch within the current window finished |
+| `partial` | `<JobSnapshot>` | A window completed; snapshot has results so far |
+| `result` | `<JobSnapshot>` | All windows done |
+| `paused` | `<JobSnapshot>` | Stopped after a pause request |
+| `canceled` | `<JobSnapshot>` | Stopped after a cancel request |
+| `error` | `{detail}` | Failure surfaced as an event, not a dead socket |
 
-## Backend
+`JobSnapshot = {job_id, status, cursor, total_windows, windows[], scan}` where
+`scan` is the usual `ScanResult` aggregated over everything fetched so far.
 
-- **`providers/base.py`** — new abstract `iter_metadata(ids) -> Iterator[List[MessageMeta]]`
-  that yields one batch of metadata at a time. `fetch_metadata` becomes a concrete
-  default that flattens `iter_metadata`, so non-streaming callers are unchanged.
-- **`providers/gmail.py`** — the existing 50-per-batch metadata loop is moved into
-  `iter_metadata`, yielding each batch as it completes. No new Gmail API calls.
-- **`routes.py`**
-  - `_build_scan_result(months, messages)` — shared aggregation used by both endpoints.
-  - `GET /api/scan/stream` — returns a `StreamingResponse(media_type="text/event-stream")`
-    driven by a sync generator (`_scan_events`) that runs in FastAPI's threadpool, so
-    the blocking Google calls are safe. Emits `phase` → `progress*` → `result`, and any
-    exception is emitted as an `error` event (not a dead socket).
-  - Anti-buffering headers: `Cache-Control: no-cache`, `X-Accel-Buffering: no`.
+## Pause / resume correctness
 
-## Frontend
+Pause and cancel are checked both between windows and inside the per-window
+metadata loop, so they take effect quickly. Resume simply re-opens the stream:
+`process()` re-enters at `job.cursor` (the un-finished window), re-runs its search
+query, and **skips ids already in `job.seen_ids`** — so an interrupted window is
+safely re-entered with no duplicated work and no double-counting.
 
-- **`api.ts`** — `scanStream(handlers)` wraps `EventSource("/api/scan/stream")`,
-  dispatches `phase`/`progress`/`result`/`error`, and returns a `cancel()` that closes
-  the connection. It **closes on `result` and `error`** so EventSource doesn't
-  auto-reconnect and re-run the whole scan.
-- **`App.tsx`** — `progress` state `{phase, done, total}`; `doScan` opens the stream,
-  updates the bar per event, calls `setScan` on `result`, and stores `cancel()` for
-  cleanup (unmount / Disconnect / new scan).
-- **`components/ProgressBar.tsx`** — determinate `<progress>` with `X / N (pct%)`,
-  indeterminate variant during `searching`, plus a Cancel button.
+## Backend pieces
 
-## Auth & errors
+- **`providers/base.py`** — `range_query(after, before)` (date-window query) and
+  `iter_metadata()` (yields metadata per batch).
+- **`providers/gmail.py`** — `range_query` builds `after:/before:` queries;
+  `iter_metadata` runs `settings.metadata_workers` batches concurrently via a
+  `ThreadPoolExecutor` with a per-thread Gmail service (the transport isn't
+  thread-safe to share). `_fetch_chunk` retries **only the sub-requests that
+  failed** on rate-limit/transient errors (429/403 rateLimit/5xx) with
+  exponential backoff + jitter, and **raises** on non-retryable errors rather
+  than silently dropping messages.
+- **`scanjobs.py`** — window math (`build_windows`), the in-memory job store,
+  `process()` (the generator that drives the stream), `aggregate()` /
+  `snapshot()`.
+- **`routes.py`** — `start` / `stream` / `pause` / `cancel` / `snapshot`
+  endpoints. `stream` resolves the provider first so an unauthenticated request
+  gets a clean 401 before the 200 stream starts. The old blocking `/api/scan`
+  remains as a fallback.
 
-- `EventSource` is GET-only and can't send headers, and it surfaces non-200 responses
-  only as an opaque `onerror`. So the client only opens the stream when
-  `status.authenticated` is true (precheck). Mid-scan Gmail failures are caught and
-  emitted as an `error` event. Scanning is read-only, so retry/restart is always safe.
+## Frontend pieces
 
-## Edge cases
+- **`api.ts`** — `startScan`, `scanJobStream` (auto-closes on every terminal
+  event so EventSource doesn't reconnect/restart), `pauseScan`, `cancelScan`,
+  `snapshot`.
+- **`App.tsx`** — a scan form (older-than months + go-back depth), job lifecycle
+  (start/pause/resume/cancel), live partial results, and **optimistic removal**
+  of trashed/archived ids from the displayed result (no rescan needed).
+- **`components/ProgressBar.tsx`** — window `k / N` + within-window bar, with
+  Pause/Resume/Cancel.
+- **`components/WindowList.tsx`** — per-window checklist with counts + size.
 
-- **Empty result (`total = 0`):** skip the loop, emit `result` immediately.
-- **Searching phase** has no denominator → indeterminate bar, then switch.
-- **StrictMode double-mount (dev):** `useEffect` cleanup calls `cancel()` to avoid a
-  duplicate stream.
-- **Very large mailbox:** long-lived request; if proxy timeouts ever bite, the
-  fallback design is background-job + polling (out of scope here).
+## Settings
+
+| Setting | Env var | Default |
+|---|---|---|
+| Window size (months) | `INBOX_SCAN_WINDOW_MONTHS` | `1` |
+| Default go-back depth (months) | `INBOX_SCAN_DEFAULT_DEPTH_MONTHS` | `12` |
+| Parallel metadata workers | `INBOX_METADATA_WORKERS` | `3` |
+| Max retries (rate-limit/transient) | `INBOX_METADATA_MAX_RETRIES` | `5` |
 
 ## Testing
 
-- Backend: `curl -N http://localhost:8000/api/scan/stream` to eyeball raw frames;
-  unit-test `_scan_events` with a fake provider yielding N/50 batches and assert the
-  event order and that `done` reaches `total`.
-- Frontend: mock `EventSource`; assert the bar reaches 100% and `close()` is called
-  once on `result`.
+- `scanjobs.build_windows` — boundary/count assertions.
+- `scanjobs.process` with a fake provider — event order, a pause→resume cycle,
+  dedup, and final totals.
+- HTTP: `POST /scan/start` → `GET /scan/stream` → `GET /scan/snapshot` with a
+  fake provider asserts the event stream and final job state.
+
+## Possible follow-ups
+
+- **Persistence (SQLite)** so stop/resume survives a backend restart.
+- **"Stop after N windows/messages"** as an explicit scope cap (pause already
+  covers this manually).
+- Adaptive concurrency (auto-lower workers when rate limits are seen).

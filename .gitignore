@@ -15,6 +15,9 @@ frontend/dist/
 # Runtime PID files and logs from start_app.sh
 .run/
 
+# Backend application logs
+backend/logs/
+
 # Editor / OS
 .DS_Store
 .idea/

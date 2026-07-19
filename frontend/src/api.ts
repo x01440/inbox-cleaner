@@ -1,4 +1,4 @@
-import type { ActionResult, ScanResult, Status } from "./types";
+import type { ActionResult, JobSnapshot, ScanParams, ScanResult, Status } from "./types";
 
 async function json<T>(res: Response): Promise<T> {
   if (!res.ok) {
@@ -15,10 +15,27 @@ export const api = {
 
   logout: () => fetch("/api/auth/logout", { method: "POST" }).then(json<Status>),
 
+  // Blocking single-window scan (kept as a fallback; UI uses the job flow).
   scan: (months?: number) => {
     const q = months != null ? `?months=${months}` : "";
     return fetch(`/api/scan${q}`).then(json<ScanResult>);
   },
+
+  startScan: (params: ScanParams) =>
+    fetch("/api/scan/start", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(params),
+    }).then(json<JobSnapshot>),
+
+  pauseScan: (jobId: string) =>
+    fetch(`/api/scan/pause?job_id=${jobId}`, { method: "POST" }).then(json),
+
+  cancelScan: (jobId: string) =>
+    fetch(`/api/scan/cancel?job_id=${jobId}`, { method: "POST" }).then(json),
+
+  snapshot: (jobId: string) =>
+    fetch(`/api/scan/snapshot?job_id=${jobId}`).then(json<JobSnapshot>),
 
   trash: (ids: string[]) =>
     fetch("/api/trash", {
@@ -35,32 +52,59 @@ export const api = {
     }).then(json<ActionResult>),
 };
 
+interface WindowEvent {
+  index: number;
+  total_windows: number;
+  after: string | null;
+  before: string;
+  phase: string;
+  window_total?: number;
+}
+
+interface ProgressEvent {
+  window_index: number;
+  total_windows: number;
+  window_done: number;
+  window_total: number;
+  overall_messages: number;
+}
+
 interface StreamHandlers {
-  onPhase: (p: { phase: string; total?: number }) => void;
-  onProgress: (p: { done: number; total: number }) => void;
-  onResult: (r: ScanResult) => void;
+  onWindow: (d: WindowEvent) => void;
+  onProgress: (d: ProgressEvent) => void;
+  onPartial: (s: JobSnapshot) => void;
+  onResult: (s: JobSnapshot) => void;
+  onPaused: (s: JobSnapshot) => void;
+  onCanceled: (s: JobSnapshot) => void;
   onError: (msg: string) => void;
 }
 
 /**
- * Open an SSE connection to /api/scan/stream. Returns a cancel() that closes it.
- * The connection is closed automatically on `result` and on `error` so the
- * browser's EventSource does not auto-reconnect and re-run the whole scan.
+ * Open an SSE connection to a scan job and dispatch its events. Returns a
+ * cancel() that closes the connection. The stream is closed automatically on
+ * every terminal event (result/paused/canceled/error) so EventSource does not
+ * auto-reconnect and restart processing.
  */
-export function scanStream(handlers: StreamHandlers): () => void {
-  const es = new EventSource("/api/scan/stream");
+export function scanJobStream(jobId: string, handlers: StreamHandlers): () => void {
+  const es = new EventSource(`/api/scan/stream?job_id=${jobId}`);
   const close = () => es.close();
+  const parse = (e: Event) => JSON.parse((e as MessageEvent).data);
 
-  es.addEventListener("phase", (e) => handlers.onPhase(JSON.parse((e as MessageEvent).data)));
-  es.addEventListener("progress", (e) =>
-    handlers.onProgress(JSON.parse((e as MessageEvent).data)),
-  );
+  es.addEventListener("window", (e) => handlers.onWindow(parse(e)));
+  es.addEventListener("progress", (e) => handlers.onProgress(parse(e)));
+  es.addEventListener("partial", (e) => handlers.onPartial(parse(e)));
   es.addEventListener("result", (e) => {
-    handlers.onResult(JSON.parse((e as MessageEvent).data));
+    handlers.onResult(parse(e));
     close();
   });
-  // Fires for BOTH our server-sent `error` event (has .data) and native
-  // transport failures (no .data). Distinguish by whether data is present.
+  es.addEventListener("paused", (e) => {
+    handlers.onPaused(parse(e));
+    close();
+  });
+  es.addEventListener("canceled", (e) => {
+    handlers.onCanceled(parse(e));
+    close();
+  });
   es.addEventListener("error", (e) => {
     const data = (e as MessageEvent).data;
     if (data) {

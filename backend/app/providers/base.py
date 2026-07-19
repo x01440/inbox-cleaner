@@ -10,7 +10,7 @@ from __future__ import annotations
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
 from itertools import chain
-from typing import Dict, Iterable, Iterator, List
+from typing import Dict, Iterable, Iterator, List, Optional
 
 
 @dataclass
@@ -65,3 +65,11 @@ class MailProvider(ABC):
     @abstractmethod
     def older_than_query(self, months: int) -> str:
         """Build the provider-native query for 'at least `months` months old'."""
+
+    @abstractmethod
+    def range_query(self, after: Optional[str], before: Optional[str]) -> str:
+        """Build a provider-native query for a date window.
+
+        `after`/`before` are 'YYYY/MM/DD' strings (or None for open-ended). The
+        window is [after, before): messages on/after `after` and before `before`.
+        """

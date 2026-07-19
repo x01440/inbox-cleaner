@@ -2,22 +2,14 @@
 from __future__ import annotations
 
 import json
-from typing import Iterator, List, Optional
+from typing import Iterator, Optional
 
 from fastapi import APIRouter, HTTPException
 from fastapi.responses import StreamingResponse
 
-from . import auth, categorize
+from . import auth, scanjobs
 from .config import settings
-from .models import (
-    ActionResult,
-    CategoryGroup,
-    IdsRequest,
-    ScanResult,
-    SenderGroup,
-    Status,
-)
-from .providers.base import MessageMeta
+from .models import ActionResult, IdsRequest, ScanResult, ScanStartRequest, Status
 from .providers.gmail import GmailProvider
 
 router = APIRouter(prefix="/api")
@@ -69,63 +61,15 @@ def logout() -> Status:
     return Status(authenticated=False, older_than_months=settings.older_than_months)
 
 
-def _build_scan_result(months: int, messages: List[MessageMeta]) -> ScanResult:
-    """Categorize + aggregate metadata into the API's ScanResult shape.
-
-    Shared by both the blocking `/scan` and the streaming `/scan/stream`.
-    """
-    groups = categorize.summarize(messages)
-
-    categories: List[CategoryGroup] = []
-    total_count = 0
-    total_size = 0
-    for cat in categorize.CATEGORY_ORDER:
-        if cat not in groups:
-            continue
-        senders_raw = groups[cat]["senders"]
-        senders = [
-            SenderGroup(
-                email=s["email"],
-                name=s["name"],
-                count=s["count"],
-                size_bytes=s["size_bytes"],
-                ids=s["ids"],
-            )
-            for s in senders_raw.values()
-        ]
-        senders.sort(key=lambda s: s.size_bytes, reverse=True)
-        cat_count = sum(s.count for s in senders)
-        cat_size = sum(s.size_bytes for s in senders)
-        total_count += cat_count
-        total_size += cat_size
-        categories.append(
-            CategoryGroup(
-                category=cat,
-                count=cat_count,
-                size_bytes=cat_size,
-                deletable=cat in categorize.DELETABLE_CATEGORIES,
-                is_people=cat in categorize.PEOPLE_CATEGORIES,
-                senders=senders,
-            )
-        )
-
-    return ScanResult(
-        older_than_months=months,
-        total_messages=total_count,
-        total_size_bytes=total_size,
-        categories=categories,
-    )
-
-
 @router.get("/scan", response_model=ScanResult)
 def scan(months: Optional[int] = None) -> ScanResult:
+    """Blocking, single-window scan (fallback / simple callers)."""
     provider = _provider()
     months = months if months is not None else settings.older_than_months
-
     query = provider.older_than_query(months)
     ids = provider.search_message_ids(query)
     messages = provider.fetch_metadata(ids)
-    return _build_scan_result(months, messages)
+    return scanjobs.aggregate(months, messages)
 
 
 def _sse(event: str, data: dict) -> str:
@@ -133,40 +77,59 @@ def _sse(event: str, data: dict) -> str:
     return f"event: {event}\ndata: {json.dumps(data)}\n\n"
 
 
-def _scan_events(provider: GmailProvider, months: int) -> Iterator[str]:
-    """Generator yielding SSE frames: phase -> progress* -> result (or error)."""
-    try:
-        yield _sse("phase", {"phase": "searching"})
+def _job_or_404(job_id: str) -> scanjobs.ScanJob:
+    job = scanjobs.get_job(job_id)
+    if job is None:
+        raise HTTPException(status_code=404, detail="Unknown or expired scan job.")
+    return job
 
-        query = provider.older_than_query(months)
-        ids = provider.search_message_ids(query)
-        total = len(ids)
-        yield _sse("phase", {"phase": "fetching", "total": total})
 
-        messages: List[MessageMeta] = []
-        done = 0
-        for batch in provider.iter_metadata(ids):
-            messages.extend(batch)
-            done += len(batch)
-            yield _sse("progress", {"done": done, "total": total})
-
-        result = _build_scan_result(months, messages)
-        yield _sse("result", result.model_dump())
-    except Exception as exc:  # surface failures to the client as an event
-        yield _sse("error", {"detail": str(exc)})
+@router.post("/scan/start")
+def scan_start(req: ScanStartRequest) -> dict:
+    """Create a windowed scan job and return its window plan."""
+    _provider()  # ensure authenticated before creating a job
+    months = req.months if req.months is not None else settings.older_than_months
+    depth = req.depth_months if req.depth_months is not None else settings.scan_default_depth_months
+    job = scanjobs.create_job(months=months, depth_months=depth, window_months=req.window_months)
+    return scanjobs.snapshot(job)
 
 
 @router.get("/scan/stream")
-def scan_stream(months: Optional[int] = None) -> StreamingResponse:
+def scan_stream(job_id: str) -> StreamingResponse:
     # Resolve the provider up front so an unauthenticated request returns a
     # clean 401 before the stream (200) starts.
     provider = _provider()
-    months = months if months is not None else settings.older_than_months
+    job = _job_or_404(job_id)
+
+    def gen() -> Iterator[str]:
+        for name, data in scanjobs.process(job, provider):
+            yield _sse(name, data)
+
     return StreamingResponse(
-        _scan_events(provider, months),
+        gen(),
         media_type="text/event-stream",
         headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
     )
+
+
+@router.post("/scan/pause")
+def scan_pause(job_id: str) -> dict:
+    job = _job_or_404(job_id)
+    scanjobs.request_pause(job)
+    return {"job_id": job.id, "paused_requested": True}
+
+
+@router.post("/scan/cancel")
+def scan_cancel(job_id: str) -> dict:
+    job = _job_or_404(job_id)
+    scanjobs.request_cancel(job)
+    return {"job_id": job.id, "canceled_requested": True}
+
+
+@router.get("/scan/snapshot")
+def scan_snapshot(job_id: str) -> dict:
+    """Current partial (or final) results for a job — usable at any time."""
+    return scanjobs.snapshot(_job_or_404(job_id))
 
 
 @router.post("/trash", response_model=ActionResult)

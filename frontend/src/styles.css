@@ -47,6 +47,24 @@ button.small { padding: 4px 10px; font-size: 12px; }
 .controls { background: var(--panel); border: 1px solid var(--border); border-radius: 12px; padding: 16px 18px; margin-bottom: 20px; }
 .controls p { margin: 0 0 12px; color: var(--muted); font-size: 14px; }
 
+.scan-form { display: flex; align-items: center; gap: 18px; flex-wrap: wrap; }
+.scan-form label { color: var(--muted); font-size: 14px; display: flex; align-items: center; gap: 8px; }
+.scan-form input[type="number"] { width: 64px; background: var(--panel-2); color: var(--text); border: 1px solid var(--border); border-radius: 8px; padding: 6px 8px; font-size: 14px; }
+.scan-form select { background: var(--panel-2); color: var(--text); border: 1px solid var(--border); border-radius: 8px; padding: 6px 8px; font-size: 14px; }
+
+.progress-actions { display: flex; gap: 8px; }
+
+details.windows { margin-top: 14px; border-top: 1px solid var(--border); padding-top: 10px; }
+details.windows summary { cursor: pointer; color: var(--muted); font-size: 13px; }
+details.windows ul { list-style: none; margin: 10px 0 0; padding: 0; }
+.window { display: grid; grid-template-columns: 18px 1fr auto; gap: 10px; align-items: center; padding: 5px 4px; font-size: 13px; border-radius: 6px; }
+.window.current { background: var(--panel-2); }
+.window.done .win-mark { color: var(--accent); }
+.window.current .win-mark { color: var(--primary); }
+.window.pending { color: var(--muted); }
+.win-range { font-variant-numeric: tabular-nums; }
+.win-stat { color: var(--muted); font-variant-numeric: tabular-nums; }
+
 .progress-wrap { margin-top: 14px; }
 .progress-row { display: flex; align-items: center; justify-content: space-between; margin-bottom: 8px; }
 .progress-label { color: var(--muted); font-size: 13px; }

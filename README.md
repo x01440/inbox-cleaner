@@ -10,7 +10,9 @@ commercial mail or **archive** mail from real people to a `people-archive` label
 - **Runs locally** — nothing is hosted, your mail metadata never leaves your machine
 - Only messages **≥ 3 months old** are scanned (`INBOX_OLDER_THAN_MONTHS`, a setting)
 - Deletion moves messages to **Trash** (recoverable ~30 days), not permanent delete
-- **Live progress bar** while scanning, streamed over SSE (see [docs/scan-progress-sse.md](docs/scan-progress-sse.md))
+- **Windowed, resumable scan** with a live progress bar (SSE): pick a period,
+  pause/resume/cancel, and watch partial results fill in — see
+  [docs/scan-progress-sse.md](docs/scan-progress-sse.md)
 
 ## Categories
 
@@ -75,6 +77,10 @@ consent), then **Scan inbox**.
 | Setting | Env var | Default |
 |---|---|---|
 | Age threshold (months) | `INBOX_OLDER_THAN_MONTHS` | `3` |
+| Scan window size (months) | `INBOX_SCAN_WINDOW_MONTHS` | `1` |
+| Default go-back depth (months) | `INBOX_SCAN_DEFAULT_DEPTH_MONTHS` | `12` |
+| Parallel metadata workers | `INBOX_METADATA_WORKERS` | `3` |
+| Max retries on rate-limit/transient errors | `INBOX_METADATA_MAX_RETRIES` | `5` |
 | People archive label | `INBOX_PEOPLE_ARCHIVE_LABEL` | `people-archive` |
 | Frontend origin (CORS) | `INBOX_FRONTEND_ORIGIN` | `http://localhost:5173` |
 

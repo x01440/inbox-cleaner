@@ -40,5 +40,14 @@ class IdsRequest(BaseModel):
     ids: List[str]
 
 
+class ScanStartRequest(BaseModel):
+    # "Older than N months" — the newest boundary of the scan.
+    months: Optional[int] = None
+    # How far back to scan from that boundary, in months.
+    depth_months: Optional[int] = None
+    # Optional override of the per-window size (months).
+    window_months: Optional[int] = None
+
+
 class ActionResult(BaseModel):
     affected: int

@@ -1,0 +1,58 @@
+"""Provider-agnostic interface for a mail account.
+
+The rest of the app (categorizer, API routes, frontend) only speaks in terms of
+`MessageMeta` and the `MailProvider` interface. Adding Outlook (Microsoft Graph)
+or Yahoo/IMAP later means writing another `MailProvider` implementation without
+touching categorization or the UI.
+"""
+from __future__ import annotations
+
+from abc import ABC, abstractmethod
+from dataclasses import dataclass, field
+from typing import Dict, Iterable, List
+
+
+@dataclass
+class MessageMeta:
+    """Lightweight metadata for one message (no body downloaded)."""
+
+    id: str
+    thread_id: str
+    size_bytes: int
+    from_name: str
+    from_email: str
+    subject: str
+    date: str  # raw RFC 2822 date header
+    # Lower-cased header names we care about -> raw value. Presence of
+    # "list-unsubscribe" / "list-id" is a strong "bulk mail" signal.
+    headers: Dict[str, str] = field(default_factory=dict)
+    label_ids: List[str] = field(default_factory=list)
+
+    @property
+    def sender_key(self) -> str:
+        """Stable key used to group messages by source (the sender address)."""
+        return self.from_email.lower().strip()
+
+
+class MailProvider(ABC):
+    """Common operations every mail backend must support."""
+
+    @abstractmethod
+    def search_message_ids(self, query: str) -> List[str]:
+        """Return all message ids matching a provider-native search query."""
+
+    @abstractmethod
+    def fetch_metadata(self, message_ids: Iterable[str]) -> List[MessageMeta]:
+        """Fetch metadata (headers + size) for the given ids, batched."""
+
+    @abstractmethod
+    def trash(self, message_ids: Iterable[str]) -> int:
+        """Move messages to Trash (recoverable). Returns count affected."""
+
+    @abstractmethod
+    def archive_people(self, message_ids: Iterable[str]) -> int:
+        """Remove from Inbox and apply the people-archive label."""
+
+    @abstractmethod
+    def older_than_query(self, months: int) -> str:
+        """Build the provider-native query for 'at least `months` months old'."""

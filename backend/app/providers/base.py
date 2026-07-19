@@ -9,7 +9,8 @@ from __future__ import annotations
 
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
-from typing import Dict, Iterable, List
+from itertools import chain
+from typing import Dict, Iterable, Iterator, List
 
 
 @dataclass
@@ -42,8 +43,16 @@ class MailProvider(ABC):
         """Return all message ids matching a provider-native search query."""
 
     @abstractmethod
+    def iter_metadata(self, message_ids: Iterable[str]) -> Iterator[List[MessageMeta]]:
+        """Yield metadata one batch at a time, in order.
+
+        Streaming callers (SSE progress) consume this to report incremental
+        progress. `len(batch)` per yield tells them how many were just fetched.
+        """
+
     def fetch_metadata(self, message_ids: Iterable[str]) -> List[MessageMeta]:
-        """Fetch metadata (headers + size) for the given ids, batched."""
+        """Fetch metadata (headers + size) for all ids at once (flattens batches)."""
+        return list(chain.from_iterable(self.iter_metadata(message_ids)))
 
     @abstractmethod
     def trash(self, message_ids: Iterable[str]) -> int:

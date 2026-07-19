@@ -1,8 +1,9 @@
-import { useEffect, useState } from "react";
-import { api } from "./api";
-import type { ScanResult, SenderGroup, Status } from "./types";
+import { useEffect, useRef, useState } from "react";
+import { api, scanStream } from "./api";
+import type { ScanProgress, ScanResult, SenderGroup, Status } from "./types";
 import { formatBytes, formatCount } from "./format";
 import { CategoryCard } from "./components/CategoryCard";
+import { ProgressBar } from "./components/ProgressBar";
 
 export function App() {
   const [status, setStatus] = useState<Status | null>(null);
@@ -10,9 +11,13 @@ export function App() {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const [progress, setProgress] = useState<ScanProgress | null>(null);
+  const cancelRef = useRef<null | (() => void)>(null);
 
   useEffect(() => {
     api.status().then(setStatus).catch((e) => setError(String(e)));
+    // Close any open scan stream if the component unmounts.
+    return () => cancelRef.current?.();
   }, []);
 
   const run = async <T,>(fn: () => Promise<T>): Promise<T | undefined> => {
@@ -31,17 +36,48 @@ export function App() {
   const connect = () => run(async () => setStatus(await api.login()));
   const disconnect = () =>
     run(async () => {
+      cancelRef.current?.();
+      cancelRef.current = null;
+      setProgress(null);
       setStatus(await api.logout());
       setScan(null);
     });
 
-  const doScan = () =>
-    run(async () => {
-      setNotice("Scanning your inbox… this can take a bit for large mailboxes.");
-      const result = await api.scan();
-      setScan(result);
-      setNotice(null);
+  const doScan = () => {
+    setError(null);
+    setNotice(null);
+    setBusy(true);
+    setProgress({ phase: "searching", done: 0, total: 0 });
+    cancelRef.current = scanStream({
+      onPhase: (p) =>
+        setProgress((cur) => ({
+          phase: p.phase === "fetching" ? "fetching" : "searching",
+          done: 0,
+          total: p.total ?? cur?.total ?? 0,
+        })),
+      onProgress: (p) => setProgress({ phase: "fetching", done: p.done, total: p.total }),
+      onResult: (r) => {
+        setScan(r);
+        setProgress(null);
+        setBusy(false);
+        cancelRef.current = null;
+      },
+      onError: (msg) => {
+        setError(msg);
+        setProgress(null);
+        setBusy(false);
+        cancelRef.current = null;
+      },
     });
+  };
+
+  const cancelScan = () => {
+    cancelRef.current?.();
+    cancelRef.current = null;
+    setProgress(null);
+    setBusy(false);
+    setNotice("Scan canceled.");
+  };
 
   const collectIds = (senders: SenderGroup[]) => senders.flatMap((s) => s.ids);
 
@@ -99,6 +135,7 @@ export function App() {
           <button className="primary" disabled={busy} onClick={doScan}>
             {busy ? "Working…" : scan ? "Rescan" : "Scan inbox"}
           </button>
+          {progress && <ProgressBar progress={progress} onCancel={cancelScan} />}
         </section>
       )}
 

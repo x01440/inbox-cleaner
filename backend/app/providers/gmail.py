@@ -6,7 +6,7 @@ fast and within a modest quota.
 """
 from __future__ import annotations
 
-from typing import Dict, Iterable, List, Optional
+from typing import Dict, Iterable, Iterator, List, Optional
 
 from googleapiclient.discovery import build
 from googleapiclient.errors import HttpError
@@ -70,9 +70,8 @@ class GmailProvider(MailProvider):
                 break
         return ids
 
-    def fetch_metadata(self, message_ids: Iterable[str]) -> List[MessageMeta]:
+    def iter_metadata(self, message_ids: Iterable[str]) -> Iterator[List[MessageMeta]]:
         ids = list(message_ids)
-        results: List[MessageMeta] = []
 
         for chunk in _chunks(ids, _METADATA_CHUNK):
             batch = self.service.new_batch_http_request()
@@ -95,10 +94,7 @@ class GmailProvider(MailProvider):
                 )
             batch.execute()
 
-            for mid, msg in collected.items():
-                results.append(_to_meta(mid, msg))
-
-        return results
+            yield [_to_meta(mid, msg) for mid, msg in collected.items()]
 
     # ---- writes ------------------------------------------------------------
 

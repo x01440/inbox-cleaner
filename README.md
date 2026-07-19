@@ -10,6 +10,7 @@ commercial mail or **archive** mail from real people to a `people-archive` label
 - **Runs locally** — nothing is hosted, your mail metadata never leaves your machine
 - Only messages **≥ 3 months old** are scanned (`INBOX_OLDER_THAN_MONTHS`, a setting)
 - Deletion moves messages to **Trash** (recoverable ~30 days), not permanent delete
+- **Live progress bar** while scanning, streamed over SSE (see [docs/scan-progress-sse.md](docs/scan-progress-sse.md))
 
 ## Categories
 
@@ -31,6 +32,24 @@ domains, and subject keywords) — deterministic, fast, and fully offline.
 The requested scope is `gmail.modify` (read + trash + relabel; **not** permanent delete).
 
 ## Run it
+
+### Easiest: one command for both servers
+
+From the repo root:
+
+```bash
+./start_app.sh     # starts backend + frontend, prints the app URL
+./stop_app.sh      # stops both
+```
+
+`start_app.sh` auto-runs first-time setup if needed (creates `backend/.venv`,
+runs `npm install`), launches both servers in the background, waits until the UI
+is ready, and prints **http://localhost:5173**. Output is logged to
+`.run/backend.log` and `.run/frontend.log`. `stop_app.sh` shuts both down.
+
+### Or run each server manually (two terminals)
+
+Useful if you want live reload and to watch each log directly.
 
 **Backend** (creates an isolated virtualenv in `backend/.venv`, nothing installed globally):
 
@@ -142,23 +161,19 @@ cd inbox-cleaner
 Follow **"One-time setup: Google OAuth credentials"** above and save the file to
 `backend/credentials.json`. (This is per-user and is **not** included in the repo.)
 
-### 6. Start the backend (terminal 1)
+### 6. Start the app
+
+From the repo root:
 
 ```bash
-cd backend
-./setup.sh          # creates backend/.venv and installs Python deps in isolation
-./run.sh            # serves the API at http://localhost:8000
+./start_app.sh
 ```
 
-### 7. Start the frontend (terminal 2)
+The first run also installs dependencies (creates `backend/.venv` and runs
+`npm install`), so it may take a minute. When it finishes it prints the app URL.
+To stop everything later, run `./stop_app.sh`.
 
-```bash
-cd frontend
-npm install         # installs Node deps into frontend/node_modules
-npm run dev         # serves the UI at http://localhost:5173
-```
-
-### 8. Use it
+### 7. Use it
 
 Open **http://localhost:5173**, click **Connect Gmail** (a browser window opens
 for Google consent), then **Scan inbox**.

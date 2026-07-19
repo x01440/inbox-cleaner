@@ -12,6 +12,9 @@ backend/.env
 frontend/node_modules/
 frontend/dist/
 
+# Runtime PID files and logs from start_app.sh
+.run/
+
 # Editor / OS
 .DS_Store
 .idea/

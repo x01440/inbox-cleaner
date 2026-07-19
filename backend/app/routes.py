@@ -1,9 +1,11 @@
 """REST API endpoints."""
 from __future__ import annotations
 
-from typing import List, Optional
+import json
+from typing import Iterator, List, Optional
 
 from fastapi import APIRouter, HTTPException
+from fastapi.responses import StreamingResponse
 
 from . import auth, categorize
 from .config import settings
@@ -15,6 +17,7 @@ from .models import (
     SenderGroup,
     Status,
 )
+from .providers.base import MessageMeta
 from .providers.gmail import GmailProvider
 
 router = APIRouter(prefix="/api")
@@ -66,14 +69,11 @@ def logout() -> Status:
     return Status(authenticated=False, older_than_months=settings.older_than_months)
 
 
-@router.get("/scan", response_model=ScanResult)
-def scan(months: Optional[int] = None) -> ScanResult:
-    provider = _provider()
-    months = months if months is not None else settings.older_than_months
+def _build_scan_result(months: int, messages: List[MessageMeta]) -> ScanResult:
+    """Categorize + aggregate metadata into the API's ScanResult shape.
 
-    query = provider.older_than_query(months)
-    ids = provider.search_message_ids(query)
-    messages = provider.fetch_metadata(ids)
+    Shared by both the blocking `/scan` and the streaming `/scan/stream`.
+    """
     groups = categorize.summarize(messages)
 
     categories: List[CategoryGroup] = []
@@ -114,6 +114,58 @@ def scan(months: Optional[int] = None) -> ScanResult:
         total_messages=total_count,
         total_size_bytes=total_size,
         categories=categories,
+    )
+
+
+@router.get("/scan", response_model=ScanResult)
+def scan(months: Optional[int] = None) -> ScanResult:
+    provider = _provider()
+    months = months if months is not None else settings.older_than_months
+
+    query = provider.older_than_query(months)
+    ids = provider.search_message_ids(query)
+    messages = provider.fetch_metadata(ids)
+    return _build_scan_result(months, messages)
+
+
+def _sse(event: str, data: dict) -> str:
+    """Format one Server-Sent Event frame."""
+    return f"event: {event}\ndata: {json.dumps(data)}\n\n"
+
+
+def _scan_events(provider: GmailProvider, months: int) -> Iterator[str]:
+    """Generator yielding SSE frames: phase -> progress* -> result (or error)."""
+    try:
+        yield _sse("phase", {"phase": "searching"})
+
+        query = provider.older_than_query(months)
+        ids = provider.search_message_ids(query)
+        total = len(ids)
+        yield _sse("phase", {"phase": "fetching", "total": total})
+
+        messages: List[MessageMeta] = []
+        done = 0
+        for batch in provider.iter_metadata(ids):
+            messages.extend(batch)
+            done += len(batch)
+            yield _sse("progress", {"done": done, "total": total})
+
+        result = _build_scan_result(months, messages)
+        yield _sse("result", result.model_dump())
+    except Exception as exc:  # surface failures to the client as an event
+        yield _sse("error", {"detail": str(exc)})
+
+
+@router.get("/scan/stream")
+def scan_stream(months: Optional[int] = None) -> StreamingResponse:
+    # Resolve the provider up front so an unauthenticated request returns a
+    # clean 401 before the stream (200) starts.
+    provider = _provider()
+    months = months if months is not None else settings.older_than_months
+    return StreamingResponse(
+        _scan_events(provider, months),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-cache", "X-Accel-Buffering": "no"},
     )
 
 

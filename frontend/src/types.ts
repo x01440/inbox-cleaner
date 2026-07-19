@@ -31,3 +31,9 @@ export interface ScanResult {
 export interface ActionResult {
   affected: number;
 }
+
+export interface ScanProgress {
+  phase: "searching" | "fetching";
+  done: number;
+  total: number;
+}

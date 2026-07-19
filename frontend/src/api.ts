@@ -75,6 +75,7 @@ interface StreamHandlers {
   onPartial: (s: JobSnapshot) => void;
   onResult: (s: JobSnapshot) => void;
   onPaused: (s: JobSnapshot) => void;
+  onRateLimited: (s: JobSnapshot) => void;
   onCanceled: (s: JobSnapshot) => void;
   onError: (msg: string) => void;
 }
@@ -99,6 +100,10 @@ export function scanJobStream(jobId: string, handlers: StreamHandlers): () => vo
   });
   es.addEventListener("paused", (e) => {
     handlers.onPaused(parse(e));
+    close();
+  });
+  es.addEventListener("rate_limited", (e) => {
+    handlers.onRateLimited(parse(e));
     close();
   });
   es.addEventListener("canceled", (e) => {

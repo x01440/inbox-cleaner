@@ -36,6 +36,7 @@ export type JobStatus =
   | "created"
   | "running"
   | "paused"
+  | "rate_limited"
   | "done"
   | "canceled"
   | "error";

@@ -140,6 +140,16 @@ export function App() {
         setBusy(false);
         cancelRef.current = null;
       },
+      onRateLimited: (s) => {
+        applySnapshot(s);
+        setBusy(false);
+        cancelRef.current = null;
+        setError(
+          "Gmail rate limit reached — scan stopped to avoid exceeding your quota. " +
+            "Wait a minute for the quota to reset, then click Continue. " +
+            "Partial results so far are shown below.",
+        );
+      },
       onCanceled: (s) => {
         applySnapshot(s);
         setProgress(null);
@@ -260,7 +270,9 @@ export function App() {
 
   const running = job?.status === "running";
   const paused = job?.status === "paused";
-  const active = running || paused;
+  const rateLimited = job?.status === "rate_limited";
+  const stopped = paused || rateLimited; // stopped but continuable
+  const active = running || stopped;
 
   return (
     <div className="app">
@@ -318,7 +330,8 @@ export function App() {
           {progress && (
             <ProgressBar
               progress={progress}
-              paused={!!paused}
+              paused={stopped}
+              resumeLabel={rateLimited ? "Continue" : "Resume"}
               onPause={pause}
               onResume={resume}
               onCancel={cancel}

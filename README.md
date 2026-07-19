@@ -80,7 +80,8 @@ consent), then **Scan inbox**.
 | Scan window size (months) | `INBOX_SCAN_WINDOW_MONTHS` | `1` |
 | Default go-back depth (months) | `INBOX_SCAN_DEFAULT_DEPTH_MONTHS` | `12` |
 | Parallel metadata workers | `INBOX_METADATA_WORKERS` | `3` |
-| Max retries on rate-limit/transient errors | `INBOX_METADATA_MAX_RETRIES` | `5` |
+| Max retries on transient (5xx) errors | `INBOX_METADATA_MAX_RETRIES` | `5` |
+| Rate-limit backoffs before stopping (exp ~1→32s) | `INBOX_RATE_LIMIT_MAX_RETRIES` | `6` |
 | People archive label | `INBOX_PEOPLE_ARCHIVE_LABEL` | `people-archive` |
 | Frontend origin (CORS) | `INBOX_FRONTEND_ORIGIN` | `http://localhost:5173` |
 

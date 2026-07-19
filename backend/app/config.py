@@ -30,9 +30,16 @@ class Settings(BaseSettings):
     # INBOX_METADATA_WORKERS. On repeated rate-limit errors, lower it.
     metadata_workers: int = 3
 
-    # Max retry attempts (with exponential backoff) for a rate-limited or
-    # transient Gmail error before giving up. Override with INBOX_METADATA_MAX_RETRIES.
+    # Max retry attempts (with short exponential backoff) for a *transient* (5xx)
+    # Gmail error before giving up. Override with INBOX_METADATA_MAX_RETRIES.
     metadata_max_retries: int = 5
+
+    # Rate-limit (429/quota) handling. Uses the same short-to-long exponential
+    # backoff as transient errors (~1, 2, 4, 8, 16, 32s), so a quick per-second
+    # burst recovers fast. Only after `rate_limit_max_retries` waits (default 6,
+    # i.e. up to a ~32s backoff, ~63s total) do we stop the scan for a manual
+    # Continue. Override with INBOX_RATE_LIMIT_MAX_RETRIES.
+    rate_limit_max_retries: int = 6
 
     # OAuth client secret downloaded from Google Cloud Console (Desktop app).
     credentials_file: Path = BASE_DIR / "credentials.json"

@@ -4,12 +4,20 @@ import { formatCount } from "../format";
 interface Props {
   progress: ScanProgress;
   paused: boolean;
+  resumeLabel?: string;
   onPause: () => void;
   onResume: () => void;
   onCancel: () => void;
 }
 
-export function ProgressBar({ progress, paused, onPause, onResume, onCancel }: Props) {
+export function ProgressBar({
+  progress,
+  paused,
+  resumeLabel = "Resume",
+  onPause,
+  onResume,
+  onCancel,
+}: Props) {
   const { phase, windowIndex, totalWindows, windowDone, windowTotal, overallMessages } = progress;
   const searching = phase === "searching";
   const pct = windowTotal > 0 ? Math.round((windowDone / windowTotal) * 100) : 0;
@@ -18,7 +26,7 @@ export function ProgressBar({ progress, paused, onPause, onResume, onCancel }: P
     <div className="progress-wrap">
       <div className="progress-row">
         <span className="progress-label">
-          {paused ? "Paused — " : ""}
+          {paused ? (resumeLabel === "Continue" ? "Rate-limited — " : "Paused — ") : ""}
           Window {Math.min(windowIndex + 1, totalWindows)} of {totalWindows}
           {searching
             ? " · finding messages…"
@@ -29,7 +37,7 @@ export function ProgressBar({ progress, paused, onPause, onResume, onCancel }: P
         <span className="progress-actions">
           {paused ? (
             <button className="primary small" onClick={onResume}>
-              Resume
+              {resumeLabel}
             </button>
           ) : (
             <button className="ghost small" onClick={onPause}>

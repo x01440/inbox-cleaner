@@ -17,7 +17,7 @@ from googleapiclient.errors import HttpError
 
 from ..config import settings
 from ..logging_setup import logger
-from .base import MailProvider, MessageMeta
+from .base import MailProvider, MessageMeta, RateLimitError
 
 # Headers we ask Gmail to return with each message. These drive categorization.
 _METADATA_HEADERS = [
@@ -47,24 +47,34 @@ def _parse_from(raw: str) -> tuple:
     return name, email.lower()
 
 
-# HTTP statuses worth retrying: rate limits + transient server errors.
-_TRANSIENT_STATUSES = {429, 500, 502, 503, 504}
+# Transient server errors auto-recover, so we briefly back off + retry them.
+_TRANSIENT_STATUSES = {500, 502, 503, 504}
 
 
-def _should_retry(exc: HttpError) -> bool:
-    """True for rate-limit / transient errors; False for real failures (e.g. 403 permission)."""
-    status = getattr(getattr(exc, "resp", None), "status", None)
-    if status in _TRANSIENT_STATUSES:
+def _status_of(exc: HttpError):
+    return getattr(getattr(exc, "resp", None), "status", None)
+
+
+def _is_rate_limit(exc: HttpError) -> bool:
+    """True for Gmail rate-limit / quota errors (429, or 403 rateLimit/quota variants)."""
+    status = _status_of(exc)
+    if status == 429:
         return True
     if status == 403:
-        # 403 is overloaded: retry only rate-limit variants, not auth/permission.
         try:
             body = exc.content.decode() if isinstance(exc.content, bytes) else str(exc.content)
         except Exception:
             body = str(exc)
         body = body.lower()
-        return "ratelimitexceeded" in body or "userratelimitexceeded" in body
+        return any(
+            token in body
+            for token in ("ratelimitexceeded", "userratelimitexceeded", "quotaexceeded", "quota exceeded")
+        )
     return False
+
+
+def _is_transient(exc: HttpError) -> bool:
+    return _status_of(exc) in _TRANSIENT_STATUSES
 
 
 def _backoff_sleep(attempt: int) -> None:
@@ -120,19 +130,29 @@ class GmailProvider(MailProvider):
                 break
         return ids
 
-    def _fetch_chunk(self, chunk: List[str]) -> List[MessageMeta]:
-        """Fetch metadata for a chunk of ids, retrying rate-limited/transient failures.
+    def _fetch_chunk(self, chunk: List[str], stop: threading.Event) -> List[MessageMeta]:
+        """Fetch metadata for a chunk of ids.
 
-        Only the sub-requests that actually failed are retried, with exponential
-        backoff. A non-retryable error (e.g. a 403 permission problem) is raised
-        rather than silently dropping messages from the results.
+        - Rate-limit (429/quota) errors get a *long* backoff (15s+, growing) since
+          Gmail's quota is a rolling per-minute window; only after
+          `rate_limit_max_retries` such waits do we set the shared `stop` flag and
+          raise RateLimitError (stopping the scan for a manual Continue).
+        - Transient (5xx) errors get a short exponential backoff.
+        - Non-retryable errors (e.g. 403 permission) are raised, never dropped.
         """
+        if stop.is_set():
+            raise RateLimitError()
+
         svc = self._worker_service()
         results: Dict[str, dict] = {}
         remaining = list(chunk)
-        attempt = 0
+        rl_attempt = 0  # rate-limit retries (long backoff)
+        tr_attempt = 0  # transient 5xx retries (short backoff)
 
         while remaining:
+            if stop.is_set():
+                raise RateLimitError()
+
             collected: Dict[str, dict] = {}
             failures: List = []
 
@@ -156,65 +176,98 @@ class GmailProvider(MailProvider):
             try:
                 batch.execute()
             except HttpError as exc:
-                # Whole-batch failure (e.g. a 429 on the batch endpoint itself).
-                if _should_retry(exc) and attempt < settings.metadata_max_retries:
-                    logger.warning(
-                        "Gmail batch error (%s); backing off, attempt %d/%d",
-                        getattr(getattr(exc, "resp", None), "status", "?"),
-                        attempt + 1, settings.metadata_max_retries,
-                    )
-                    _backoff_sleep(attempt)
-                    attempt += 1
+                # Whole-batch failure: the entire chunk needs to be retried.
+                if _is_rate_limit(exc):
+                    rl_attempt = self._on_rate_limit(remaining, rl_attempt, stop, str(exc))
+                    continue
+                if _is_transient(exc):
+                    tr_attempt = self._on_transient(remaining, tr_attempt)
                     continue
                 logger.error("Gmail batch failed non-retryably: %s", exc)
                 raise
 
             results.update(collected)
 
-            # A sub-request that failed for a non-retryable reason is fatal.
-            fatal = [exc for _, exc in failures if not isinstance(exc, HttpError) or not _should_retry(exc)]
+            # Classify sub-request failures.
+            fatal = [
+                e
+                for _, e in failures
+                if not (isinstance(e, HttpError) and (_is_rate_limit(e) or _is_transient(e)))
+            ]
             if fatal:
+                logger.error("Non-retryable Gmail error: %s", fatal[0])
                 raise fatal[0]
 
-            # Retry ids that failed transiently, plus any unexpectedly missing.
+            # Retry the failed ids (and any unexpectedly missing ones).
             failed_ids = [rid for rid, _ in failures]
             missing = [mid for mid in remaining if mid not in collected and mid not in failed_ids]
             remaining = failed_ids + missing
 
             if remaining:
-                if attempt >= settings.metadata_max_retries:
-                    logger.error(
-                        "Gmail rate limit: %d messages still failing after %d retries",
-                        len(remaining), settings.metadata_max_retries,
-                    )
-                    raise RuntimeError(
-                        f"Gmail rate limit: {len(remaining)} messages still failing after "
-                        f"{settings.metadata_max_retries} retries. Lower INBOX_METADATA_WORKERS."
-                    )
-                logger.warning(
-                    "Rate-limited on %d messages; backing off, attempt %d/%d",
-                    len(remaining), attempt + 1, settings.metadata_max_retries,
-                )
-                _backoff_sleep(attempt)
-                attempt += 1
+                if any(isinstance(e, HttpError) and _is_rate_limit(e) for _, e in failures):
+                    rl_attempt = self._on_rate_limit(remaining, rl_attempt, stop, "sub-request")
+                else:
+                    tr_attempt = self._on_transient(remaining, tr_attempt)
 
         return [_to_meta(mid, msg) for mid, msg in results.items()]
+
+    def _on_rate_limit(self, remaining, attempt: int, stop: threading.Event, detail: str) -> int:
+        """Short-to-long exponential backoff for a rate-limit error.
+
+        Starts at ~1s (so per-second bursts recover fast) and grows to ~16s. Only
+        after `rate_limit_max_retries` waits do we stop the scan for a manual
+        Continue.
+        """
+        if attempt >= settings.rate_limit_max_retries:
+            stop.set()
+            logger.warning(
+                "Gmail rate limit persists after %d backoffs; stopping for manual continue",
+                settings.rate_limit_max_retries,
+            )
+            raise RateLimitError(detail)
+        logger.warning(
+            "Gmail rate limit on %d messages; backing off, retry %d/%d",
+            len(remaining), attempt + 1, settings.rate_limit_max_retries,
+        )
+        _backoff_sleep(attempt)
+        return attempt + 1
+
+    def _on_transient(self, remaining, attempt: int) -> int:
+        """Short exponential backoff for a transient 5xx error, or give up if exhausted."""
+        if attempt >= settings.metadata_max_retries:
+            logger.error("Transient Gmail errors persist on %d messages", len(remaining))
+            raise RuntimeError(
+                f"{len(remaining)} messages still failing after "
+                f"{settings.metadata_max_retries} retries."
+            )
+        logger.warning(
+            "Transient Gmail error on %d messages; backing off, attempt %d/%d",
+            len(remaining), attempt + 1, settings.metadata_max_retries,
+        )
+        _backoff_sleep(attempt)
+        return attempt + 1
 
     def iter_metadata(self, message_ids: Iterable[str]) -> Iterator[List[MessageMeta]]:
         chunks = list(_chunks(list(message_ids), _METADATA_CHUNK))
         workers = max(1, settings.metadata_workers)
+        stop = threading.Event()
 
         if workers == 1 or len(chunks) <= 1:
             for chunk in chunks:
-                yield self._fetch_chunk(chunk)
+                yield self._fetch_chunk(chunk, stop)
             return
 
-        # Run several batches concurrently; yield each as it finishes. Order is
-        # irrelevant because callers aggregate by sender.
+        # Run several batches concurrently; yield each as it finishes. On a
+        # rate-limit error, cancel the not-yet-started batches so we stop quickly.
         with ThreadPoolExecutor(max_workers=workers) as pool:
-            futures = [pool.submit(self._fetch_chunk, chunk) for chunk in chunks]
-            for future in as_completed(futures):
-                yield future.result()
+            futures = [pool.submit(self._fetch_chunk, chunk, stop) for chunk in chunks]
+            try:
+                for future in as_completed(futures):
+                    yield future.result()
+            except RateLimitError:
+                stop.set()
+                pool.shutdown(wait=False, cancel_futures=True)
+                raise
 
     # ---- writes ------------------------------------------------------------
 

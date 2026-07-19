@@ -13,6 +13,14 @@ from itertools import chain
 from typing import Dict, Iterable, Iterator, List, Optional
 
 
+class RateLimitError(Exception):
+    """Raised when the provider hits a rate-limit/quota error.
+
+    Signals the scan should stop and wait for the user to continue manually
+    (rather than retrying, which is futile against a per-minute quota cap).
+    """
+
+
 @dataclass
 class MessageMeta:
     """Lightweight metadata for one message (no body downloaded)."""

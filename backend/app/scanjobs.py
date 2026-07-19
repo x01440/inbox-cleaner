@@ -22,12 +22,13 @@ from . import categorize
 from .config import settings
 from .logging_setup import logger
 from .models import CategoryGroup, ScanResult, SenderGroup
-from .providers.base import MailProvider, MessageMeta
+from .providers.base import MailProvider, MessageMeta, RateLimitError
 
 # Job status values.
 CREATED = "created"
 RUNNING = "running"
 PAUSED = "paused"
+RATE_LIMITED = "rate_limited"
 DONE = "done"
 CANCELED = "canceled"
 ERROR = "error"
@@ -239,6 +240,16 @@ def process(job: ScanJob, provider: MailProvider) -> Iterator[Tuple[str, dict]]:
 
         job.status = DONE
         yield "result", snapshot(job)
+    except RateLimitError:
+        # Stop and wait for the user to continue manually. cursor is NOT advanced,
+        # so resuming re-runs the current window and skips already-seen ids.
+        job.status = RATE_LIMITED
+        logger.warning(
+            "Scan job %s rate-limited at window %d/%d; awaiting manual continue "
+            "(%d messages so far)",
+            job.id, job.cursor + 1, len(job.windows), len(job.messages),
+        )
+        yield "rate_limited", snapshot(job)
     except Exception as exc:  # surface to the client as an event, not a dead socket
         job.status = ERROR
         job.error = str(exc)

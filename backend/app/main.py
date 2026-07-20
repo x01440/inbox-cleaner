@@ -22,6 +22,22 @@ app.add_middleware(
 app.include_router(router)
 
 
+@app.on_event("startup")
+def _init_persistence() -> None:
+    """Create Postgres tables when persistence is enabled (opt-in, no-op otherwise)."""
+    if not settings.db_enabled:
+        return
+    try:
+        from .db import init_db
+
+        init_db()
+    except Exception:
+        logger.exception(
+            "Database is enabled (INBOX_DB_ENABLED) but init failed. Is the Docker "
+            "Postgres up? Scans will error until it is reachable."
+        )
+
+
 @app.get("/healthz")
 def healthz() -> dict:
     return {"ok": True}

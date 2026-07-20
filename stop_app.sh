@@ -54,6 +54,15 @@ for port in "$BACKEND_PORT" "$FRONTEND_PORT"; do
   fi
 done
 
+# 4) Stop the Docker database if it's running (data is kept in its volume).
+if command -v docker >/dev/null 2>&1; then
+  if docker ps --format '{{.Names}}' 2>/dev/null | grep -qx "inbox_cleaner_db"; then
+    echo "Stopping PostgreSQL (Docker) — data is preserved in the volume"
+    ( cd "$ROOT" && docker compose stop db >/dev/null 2>&1 ) || true
+    stopped=1
+  fi
+fi
+
 if [ "$stopped" -eq 1 ]; then
   echo "Inbox Cleaner stopped."
 else

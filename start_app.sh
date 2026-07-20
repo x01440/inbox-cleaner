@@ -28,6 +28,50 @@ if [ ! -f "$ROOT/backend/credentials.json" ]; then
   echo "         add your OAuth client JSON there (see README)."
 fi
 
+# --- start the database (Docker) ---------------------------------------------
+# Persistence is ON by default (matching the backend default). It's disabled
+# only when INBOX_DB_ENABLED is explicitly false/0/no/off in the environment or
+# in backend/.env — the same flag the backend reads.
+db_enabled() {
+  local v="${INBOX_DB_ENABLED:-}"
+  if [ -z "$v" ] && [ -f "$ROOT/backend/.env" ]; then
+    v="$(grep -E '^INBOX_DB_ENABLED=' "$ROOT/backend/.env" | tail -n1 | cut -d= -f2- | tr -d '"'\'' ')"
+  fi
+  # Unset => default ON.
+  [ -z "$v" ] && return 0
+  case "$(printf '%s' "$v" | tr '[:upper:]' '[:lower:]')" in
+    0|false|no|off) return 1 ;;
+    *) return 0 ;;
+  esac
+}
+
+if db_enabled; then
+  echo "==> Persistence enabled; starting PostgreSQL (Docker) ..."
+  if ! command -v docker >/dev/null 2>&1; then
+    echo "ERROR: INBOX_DB_ENABLED is set but 'docker' is not installed." >&2
+    exit 1
+  fi
+  # Ensure the DB client libs are present in an already-created venv.
+  if ! "$ROOT/backend/.venv/bin/python" -c "import sqlalchemy, psycopg" >/dev/null 2>&1; then
+    echo "==> Installing database dependencies (SQLAlchemy, psycopg) ..."
+    (cd "$ROOT/backend" && ./setup.sh)
+  fi
+  ( cd "$ROOT" && docker compose up -d db )
+  printf "==> Waiting for PostgreSQL to be healthy"
+  healthy=0
+  for _ in $(seq 1 60); do
+    status="$(docker inspect -f '{{.State.Health.Status}}' inbox_cleaner_db 2>/dev/null || true)"
+    if [ "$status" = "healthy" ]; then healthy=1; break; fi
+    printf "."
+    sleep 1
+  done
+  printf "\n"
+  if [ "$healthy" -ne 1 ]; then
+    echo "PostgreSQL did not become healthy. Check: docker compose logs db" >&2
+    exit 1
+  fi
+fi
+
 # --- refuse to start if ports are busy ---------------------------------------
 if port_in_use "$BACKEND_PORT"; then
   echo "Port $BACKEND_PORT (backend) is already in use. Run ./stop_app.sh first." >&2
@@ -64,6 +108,8 @@ if [ "$ready" -ne 1 ]; then
   echo "Frontend did not become ready. Check $RUN_DIR/frontend.log" >&2
 fi
 
+if db_enabled; then STORAGE="PostgreSQL (Docker: inbox_cleaner_db)"; else STORAGE="in-memory (persistence off)"; fi
+
 echo ""
 echo "======================================================================"
 echo "  Inbox Cleaner is running."
@@ -71,6 +117,7 @@ echo ""
 echo "  >>> Open the app:  http://localhost:$FRONTEND_PORT  <<<"
 echo ""
 echo "  Backend API:  http://localhost:$BACKEND_PORT  (a 404 in a browser is normal)"
+echo "  Storage:      $STORAGE"
 echo "  Logs:         .run/backend.log   .run/frontend.log"
 echo "  Stop:         ./stop_app.sh"
 echo "======================================================================"

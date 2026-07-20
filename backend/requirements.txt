@@ -5,3 +5,5 @@ google-auth-oauthlib==1.2.0
 google-api-python-client==2.134.0
 pydantic==2.7.4
 pydantic-settings==2.3.4
+SQLAlchemy==2.0.31
+psycopg[binary]==3.2.9

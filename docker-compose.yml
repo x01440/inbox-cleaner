@@ -1,0 +1,30 @@
+# PostgreSQL for Inbox Cleaner's optional persistent storage.
+#
+# Brought up automatically by ./start_app.sh when INBOX_DB_ENABLED=true.
+# Data survives restarts in the named volume `inbox_cleaner_db`.
+#
+# The credentials/db name below are the defaults the backend expects
+# (see backend/app/config.py). Override via a .env file next to this compose
+# file if you change them on both sides.
+services:
+  db:
+    image: postgres:16
+    container_name: inbox_cleaner_db
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: "${INBOX_DB_NAME:-inbox_cleaner}"
+      POSTGRES_USER: "${INBOX_DB_USER:-inbox}"
+      POSTGRES_PASSWORD: "${INBOX_DB_PASSWORD:-inbox}"
+    ports:
+      # host:container — the backend connects to 127.0.0.1:${INBOX_DB_PORT}.
+      - "${INBOX_DB_PORT:-5432}:5432"
+    volumes:
+      - inbox_cleaner_db:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${INBOX_DB_USER:-inbox} -d ${INBOX_DB_NAME:-inbox_cleaner}"]
+      interval: 5s
+      timeout: 5s
+      retries: 20
+
+volumes:
+  inbox_cleaner_db:

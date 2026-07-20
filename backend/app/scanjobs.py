@@ -177,6 +177,20 @@ def process(job: ScanJob, provider: MailProvider) -> Iterator[Tuple[str, dict]]:
     job.status = RUNNING
     job.paused = False
     job.canceled = False
+
+    # Optional Postgres persistence (opt-in). When on, each fully-scanned window is
+    # saved as a batch and already-stored windows are served from the DB instead
+    # of re-hitting Gmail. Imported lazily so memory-only mode never loads it.
+    db_on = settings.db_enabled
+    store = None
+    provider_name = getattr(provider, "name", "provider")
+    account = provider.account_email() if db_on else None
+    if db_on and account:
+        from . import store  # lazy import: keeps DB deps out of memory-only mode
+    elif db_on:
+        logger.warning("DB enabled but account email unavailable; scan will not be persisted")
+        db_on = False
+
     try:
         while job.cursor < len(job.windows):
             if job.canceled:
@@ -189,6 +203,28 @@ def process(job: ScanJob, provider: MailProvider) -> Iterator[Tuple[str, dict]]:
                 return
 
             w = job.windows[job.cursor]
+
+            # Reuse a previously-persisted batch for this exact window (cache hit).
+            if db_on:
+                cached = store.load_batch(provider_name, account, w.after, w.before)
+                if cached is not None:
+                    for m in cached:
+                        if m.id in job.seen_ids:
+                            continue
+                        job.seen_ids.add(m.id)
+                        job.messages.append(m)
+                        w.count += 1
+                        w.size_bytes += m.size_bytes
+                    w.status = "done"
+                    job.cursor += 1
+                    yield "window", {
+                        "index": job.cursor - 1, "total_windows": len(job.windows),
+                        "after": w.after, "before": w.before, "phase": "cached",
+                        "window_total": w.count,
+                    }
+                    yield "partial", snapshot(job)
+                    continue
+
             yield "window", {
                 "index": job.cursor, "total_windows": len(job.windows),
                 "after": w.after, "before": w.before, "phase": "searching",
@@ -205,12 +241,14 @@ def process(job: ScanJob, provider: MailProvider) -> Iterator[Tuple[str, dict]]:
 
             done = 0
             interrupted = False
+            window_messages: List[MessageMeta] = []
             for batch in provider.iter_metadata(ids):
                 for m in batch:
                     if m.id in job.seen_ids:
                         continue
                     job.seen_ids.add(m.id)
                     job.messages.append(m)
+                    window_messages.append(m)
                     w.count += 1
                     w.size_bytes += m.size_bytes
                 done += len(batch)
@@ -226,6 +264,8 @@ def process(job: ScanJob, provider: MailProvider) -> Iterator[Tuple[str, dict]]:
                     break
 
             if interrupted:
+                # Don't persist a partial window: a stored batch always means a
+                # fully-scanned window, so resume simply re-fetches it.
                 if job.canceled:
                     job.status = CANCELED
                     yield "canceled", snapshot(job)
@@ -236,6 +276,8 @@ def process(job: ScanJob, provider: MailProvider) -> Iterator[Tuple[str, dict]]:
 
             w.status = "done"
             job.cursor += 1
+            if db_on:
+                store.save_batch(provider_name, account, w.after, w.before, window_messages)
             yield "partial", snapshot(job)
 
         job.status = DONE

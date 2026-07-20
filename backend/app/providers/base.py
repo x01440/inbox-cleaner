@@ -46,6 +46,14 @@ class MessageMeta:
 class MailProvider(ABC):
     """Common operations every mail backend must support."""
 
+    # Short, stable provider identifier used in persisted batch keys
+    # (e.g. "gmail"). Subclasses override.
+    name: str = "provider"
+
+    def account_email(self) -> Optional[str]:
+        """The signed-in account address, used to scope persisted batches."""
+        return None
+
     @abstractmethod
     def search_message_ids(self, query: str) -> List[str]:
         """Return all message ids matching a provider-native search query."""

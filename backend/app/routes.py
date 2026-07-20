@@ -9,6 +9,7 @@ from fastapi.responses import StreamingResponse
 
 from . import auth, scanjobs
 from .config import settings
+from .logging_setup import logger
 from .models import ActionResult, IdsRequest, ScanResult, ScanStartRequest, Status
 from .providers.gmail import GmailProvider
 
@@ -23,11 +24,22 @@ def _provider() -> GmailProvider:
 
 
 def _current_email(provider: GmailProvider) -> Optional[str]:
+    return provider.account_email()
+
+
+def _forget_persisted(provider: GmailProvider, ids: list[str]) -> None:
+    """Hard-delete archived/trashed messages from the DB, if persistence is on."""
+    if not settings.db_enabled:
+        return
+    account = provider.account_email()
+    if not account:
+        return
     try:
-        profile = provider.service.users().getProfile(userId="me").execute()
-        return profile.get("emailAddress")
-    except Exception:
-        return None
+        from . import store
+
+        store.delete_messages(account, ids)
+    except Exception:  # never fail the mail action because bookkeeping failed
+        logger.exception("Failed to hard-delete %d persisted messages", len(ids))
 
 
 @router.get("/status", response_model=Status)
@@ -137,7 +149,9 @@ def trash(req: IdsRequest) -> ActionResult:
     if not req.ids:
         return ActionResult(affected=0)
     provider = _provider()
-    return ActionResult(affected=provider.trash(req.ids))
+    affected = provider.trash(req.ids)
+    _forget_persisted(provider, req.ids)
+    return ActionResult(affected=affected)
 
 
 @router.post("/archive-people", response_model=ActionResult)
@@ -145,4 +159,6 @@ def archive_people(req: IdsRequest) -> ActionResult:
     if not req.ids:
         return ActionResult(affected=0)
     provider = _provider()
-    return ActionResult(affected=provider.archive_people(req.ids))
+    affected = provider.archive_people(req.ids)
+    _forget_persisted(provider, req.ids)
+    return ActionResult(affected=affected)

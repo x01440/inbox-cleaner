@@ -83,14 +83,26 @@ def _backoff_sleep(attempt: int) -> None:
 
 
 class GmailProvider(MailProvider):
+    name = "gmail"
+
     def __init__(self, credentials):
         self.credentials = credentials
         # cache_discovery=False avoids a noisy warning and file cache on disk.
         self.service = build("gmail", "v1", credentials=credentials, cache_discovery=False)
         self._people_label_id: Optional[str] = None
+        self._account_email: Optional[str] = None
         # Per-thread service objects for the parallel metadata fetch (the
         # underlying http transport is not safe to share across threads).
         self._tl = threading.local()
+
+    def account_email(self) -> Optional[str]:
+        if self._account_email is None:
+            try:
+                profile = self.service.users().getProfile(userId="me").execute()
+                self._account_email = profile.get("emailAddress")
+            except Exception:
+                return None
+        return self._account_email
 
     def _worker_service(self):
         svc = getattr(self._tl, "service", None)

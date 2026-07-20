@@ -28,7 +28,7 @@ class Settings(BaseSettings):
     # batch of ~50 messages.get calls (= ~250 quota units). Gmail's per-user
     # budget is ~250 units/sec, so keep this small. Override with
     # INBOX_METADATA_WORKERS. On repeated rate-limit errors, lower it.
-    metadata_workers: int = 3
+    metadata_workers: int = 2
 
     # Max retry attempts (with short exponential backoff) for a *transient* (5xx)
     # Gmail error before giving up. Override with INBOX_METADATA_MAX_RETRIES.
@@ -60,6 +60,27 @@ class Settings(BaseSettings):
     # gmail.modify allows trashing + relabeling but NOT permanent deletion,
     # which matches the "Trash, not permanent" choice.
     scopes: tuple[str, ...] = ("https://www.googleapis.com/auth/gmail.modify",)
+
+    # ---- persistent storage (PostgreSQL) -----------------------------------
+    # On by default: each scanned window is persisted as a "batch" of messages
+    # in PostgreSQL, and already-stored windows are served from the DB instead
+    # of re-hitting Gmail. start_app.sh reads this same flag to decide whether to
+    # bring up the Docker database. Set INBOX_DB_ENABLED=false to fall back to
+    # the pure in-memory mode (no database needed).
+    db_enabled: bool = True
+    db_host: str = "127.0.0.1"
+    db_port: int = 5432
+    db_name: str = "inbox_cleaner"
+    db_user: str = "inbox"
+    db_password: str = "inbox"
+
+    @property
+    def database_url(self) -> str:
+        """SQLAlchemy URL for the PostgreSQL instance (psycopg 3 driver)."""
+        return (
+            f"postgresql+psycopg://{self.db_user}:{self.db_password}"
+            f"@{self.db_host}:{self.db_port}/{self.db_name}"
+        )
 
 
 settings = Settings()
